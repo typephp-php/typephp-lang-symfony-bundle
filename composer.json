@@ -1,5 +1,5 @@
 {
-    "name": "typephp/symfony-bundle",
+    "name": "typephp/lang-symfony-bundle",
     "description": "Zero-config Symfony integration for TypePHP (.tphp) controllers, services, Doctrine entities, and AOT dist builds",
     "type": "symfony-bundle",
     "license": "MIT",
