@@ -57,9 +57,13 @@ final class TypePhpBundle extends AbstractBundle
      */
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
-        $builder->setParameter('.typephp.paths', $config['paths'] ?? []);
-        $builder->setParameter('.typephp.exclude', $config['exclude'] ?? []);
-        $builder->setParameter('.typephp.dist_dir', $config['dist_dir'] ?? null);
+        $paths = \is_array($config['paths'] ?? null) ? $config['paths'] : [];
+        $exclude = \is_array($config['exclude'] ?? null) ? $config['exclude'] : [];
+        $distDir = \is_string($config['dist_dir'] ?? null) ? $config['dist_dir'] : null;
+
+        $builder->setParameter('.typephp.paths', $paths);
+        $builder->setParameter('.typephp.exclude', $exclude);
+        $builder->setParameter('.typephp.dist_dir', $distDir);
         $builder->setParameter('.typephp.doctrine_entities', (bool) ($config['doctrine_entities'] ?? true));
     }
 

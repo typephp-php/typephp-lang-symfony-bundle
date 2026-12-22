@@ -152,7 +152,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array<mixed, mixed>
      */
     private static function readTypePhpConfig(string $projectDir, ContainerBuilder $container): array
     {
@@ -168,7 +168,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
     }
 
     /**
-     * @param array<string, mixed> $typephpConfig
+     * @param array<mixed, mixed> $typephpConfig
      *
      * @return list<string>
      */
@@ -239,7 +239,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
     }
 
     /**
-     * @param array<string, mixed> $typephpConfig
+     * @param array<mixed, mixed> $typephpConfig
      */
     private static function resolveDistDir(
         ContainerBuilder $container,
