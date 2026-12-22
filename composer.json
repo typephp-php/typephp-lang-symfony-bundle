@@ -1,0 +1,39 @@
+{
+    "name": "typephp/symfony-bundle",
+    "description": "Zero-config Symfony integration for TypePHP (.tphp) controllers, services, Doctrine entities, and AOT dist builds",
+    "type": "symfony-bundle",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "symfony/config": "^7.4|^8.0",
+        "symfony/dependency-injection": "^7.4|^8.0",
+        "symfony/http-kernel": "^7.4|^8.0"
+    },
+    "require-dev": {
+        "doctrine/orm": "^3.0",
+        "laravel/pint": "^1.0",
+        "pestphp/pest": "^4.0|^5.0",
+        "phpstan/phpstan": "^2.0",
+        "symfony/routing": "^7.4|^8.0",
+        "typephp/lang": "dev-main"
+    },
+    "suggest": {
+        "typephp/lang": "Required in dev for .tphp JIT transpilation, AOT builds, formatting, and LSP support",
+        "typephp/typephp": "Runtime generic and refinement type enforcement"
+    },
+    "autoload": {
+        "psr-4": {
+            "TypePHP\\Symfony\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "TypePHP\\Symfony\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    }
+}
