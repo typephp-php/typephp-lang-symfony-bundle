@@ -58,10 +58,16 @@ class TphpAttributeDriver extends AttributeDriver
 
                 foreach (SymbolScanner::extractDeclaredSymbols($source) as $fqcn) {
                     $key = strtolower($fqcn);
-                    if (! isset($seen[$key])) {
-                        $seen[$key] = true;
-                        $classes[] = $fqcn;
+                    if (isset($seen[$key])) {
+                        continue;
                     }
+
+                    if (! class_exists($fqcn) || $this->isTransient($fqcn)) {
+                        continue;
+                    }
+
+                    $seen[$key] = true;
+                    $classes[] = $fqcn;
                 }
             }
         }
