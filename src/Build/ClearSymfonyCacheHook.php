@@ -16,18 +16,29 @@ final class ClearSymfonyCacheHook implements AfterBuildHook
 
     public function afterBuild(array $emittedFiles, ?string $outDir): void
     {
-        if (! is_file($this->consolePath)) {
+        $console = $this->consolePath;
+        if (! is_file($console) && class_exists(\TypePHP\Lang\Internal\Build\Config::class)) {
+            $candidate = \TypePHP\Lang\Internal\Build\Config::getProjectRoot() . '/' . ltrim(str_replace('\\', '/', $console), '/');
+            if (is_file($candidate)) {
+                $console = $candidate;
+            }
+        }
+
+        if (! is_file($console)) {
             return;
         }
 
-        $cmd = [\PHP_BINARY, $this->consolePath, 'cache:clear', '--no-interaction'];
+        $cmd = [\PHP_BINARY, $console, 'cache:clear', '--no-interaction'];
         if ($this->env !== null && $this->env !== '') {
             $cmd[] = '--env=' . $this->env;
         }
 
         $proc = @proc_open($cmd, [0 => \STDIN, 1 => \STDOUT, 2 => \STDERR], $pipes);
         if (\is_resource($proc)) {
-            proc_close($proc);
+            $exitCode = proc_close($proc);
+            if ($exitCode !== 0) {
+                throw new \RuntimeException("Symfony cache:clear failed with exit code {$exitCode}.");
+            }
         }
     }
 }

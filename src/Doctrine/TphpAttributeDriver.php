@@ -77,9 +77,13 @@ class TphpAttributeDriver extends AttributeDriver
 
     private function isExcludedEntityPath(string $filePath): bool
     {
+        $isWin = \DIRECTORY_SEPARATOR === '\\';
+        $cmpFile = $isWin ? strtolower($filePath) : $filePath;
+
         foreach ($this->excludePaths as $excluded) {
             $norm = rtrim(str_replace('\\', '/', $excluded), '/');
-            if ($filePath === $norm || str_starts_with($filePath, $norm . '/')) {
+            $cmpNorm = $isWin ? strtolower($norm) : $norm;
+            if ($cmpFile === $cmpNorm || str_starts_with($cmpFile, $cmpNorm . '/')) {
                 return true;
             }
         }

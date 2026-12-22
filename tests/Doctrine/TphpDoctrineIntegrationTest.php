@@ -12,6 +12,7 @@ use TypePHP\Symfony\Doctrine\TphpAttributeDriver;
 describe('TphpAttributeDriver & RegisterTphpDoctrinePass', function () {
     afterEach(function () {
         Lang::reset();
+        putenv('TPHP_USE_DIST');
     });
 
     test('TphpAttributeDriver discovers both .php and .tphp entities, skips transient non-entities, and honors excludePaths', function () {
@@ -78,5 +79,54 @@ describe('TphpAttributeDriver & RegisterTphpDoctrinePass', function () {
         (new RegisterTphpDoctrinePass())->process($disabledContainer);
 
         expect($disabledContainer->getDefinition('doctrine.direct')->getClass())->toBe(AttributeDriver::class);
+    });
+
+    test('RegisterTphpDoctrinePass appends dist/ entity paths when src/ exists and replaces missing src/Entity paths in self-contained dist/ prod builds', function () {
+        $tmpDir = sys_get_temp_dir() . '/tphp-doc-dist-' . bin2hex(random_bytes(4));
+        mkdir($tmpDir . '/src/Entity', 0777, true);
+        mkdir($tmpDir . '/dist/src/Entity', 0777, true);
+        $realDir = str_replace('\\', '/', realpath($tmpDir) ?: $tmpDir);
+
+        try {
+            putenv('TPHP_USE_DIST=1');
+
+            $c1 = new ContainerBuilder();
+            $c1->setParameter('kernel.project_dir', $realDir);
+            $c1->setParameter('.typephp.doctrine_entities', true);
+            $c1->setParameter('.typephp.dist_dir', '%kernel.project_dir%/dist');
+            $c1->setDefinition('doctrine.driver', new Definition(AttributeDriver::class, [['%kernel.project_dir%/src/Entity']]));
+
+            (new RegisterTphpDoctrinePass())->process($c1);
+
+            expect($c1->getDefinition('doctrine.driver')->getClass())->toBe(TphpAttributeDriver::class)
+                ->and($c1->getDefinition('doctrine.driver')->getArgument(0))->toBe([
+                    $realDir . '/src/Entity',
+                    $realDir . '/dist/src/Entity',
+                ])
+            ;
+
+            @rmdir($realDir . '/src/Entity');
+            @rmdir($realDir . '/src');
+
+            $c2 = new ContainerBuilder();
+            $c2->setParameter('kernel.project_dir', $realDir);
+            $c2->setParameter('.typephp.doctrine_entities', true);
+            $c2->setParameter('.typephp.dist_dir', '%kernel.project_dir%/dist');
+            $c2->setDefinition('doctrine.driver', new Definition(AttributeDriver::class, [['%kernel.project_dir%/src/Entity']]));
+
+            (new RegisterTphpDoctrinePass())->process($c2);
+
+            expect($c2->getDefinition('doctrine.driver')->getArgument(0))->toBe([
+                $realDir . '/dist/src/Entity',
+            ]);
+        } finally {
+            putenv('TPHP_USE_DIST');
+            @rmdir($realDir . '/src/Entity');
+            @rmdir($realDir . '/src');
+            @rmdir($realDir . '/dist/src/Entity');
+            @rmdir($realDir . '/dist/src');
+            @rmdir($realDir . '/dist');
+            @rmdir($realDir);
+        }
     });
 });

@@ -196,4 +196,125 @@ PHP);
             symTestRemoveDir($tmpDir);
         }
     });
+
+    test('aliases singly-implemented userland interfaces while skipping ambiguous, internal, autoconfigured, and already-aliased interfaces', function () {
+        $tmpDir = symTestCreateDir('tphp-sym-ifaces');
+        $ns = 'SymIface_' . bin2hex(random_bytes(3));
+
+        try {
+            mkdir($tmpDir . '/src/Service', 0777, true);
+
+            file_put_contents($tmpDir . '/src/Service/UserRepoInterface.tphp', "<?php\nnamespace {$ns}\\Service;\ninterface UserRepoInterface {}\n");
+            file_put_contents($tmpDir . '/src/Service/NotifierInterface.tphp', "<?php\nnamespace {$ns}\\Service;\ninterface NotifierInterface {}\n");
+            file_put_contents($tmpDir . '/src/Service/FrameworkMarker.tphp', "<?php\nnamespace {$ns}\\Service;\ninterface FrameworkMarker {}\n");
+            file_put_contents($tmpDir . '/src/Service/PreAliasedInterface.tphp', "<?php\nnamespace {$ns}\\Service;\ninterface PreAliasedInterface {}\n");
+
+            file_put_contents($tmpDir . '/src/Service/UserRepo.tphp', <<<TPHP
+<?php
+
+namespace {$ns}\Service;
+
+class UserRepo implements UserRepoInterface, FrameworkMarker, PreAliasedInterface, \Stringable
+{
+    public function __toString(): string { return 'repo'; }
+}
+TPHP);
+
+            file_put_contents($tmpDir . '/src/Service/EmailNotifier.tphp', "<?php\nnamespace {$ns}\\Service;\nclass EmailNotifier implements NotifierInterface {}\n");
+            file_put_contents($tmpDir . '/src/Service/SmsNotifier.tphp', "<?php\nnamespace {$ns}\\Service;\nclass SmsNotifier implements NotifierInterface {}\n");
+
+            Lang::addPsr4($ns . '\\', $tmpDir . '/src');
+            Lang::boot();
+
+            $container = new ContainerBuilder();
+            $container->setParameter('kernel.project_dir', $tmpDir);
+            $container->setParameter('.typephp.paths', [$tmpDir . '/src']);
+            $container->setParameter('.typephp.exclude', []);
+            $container->setParameter('.typephp.dist_dir', null);
+
+            $container->registerForAutoconfiguration($ns . '\\Service\\FrameworkMarker')->addTag('app.marker');
+            $container->setAlias($ns . '\\Service\\PreAliasedInterface', 'custom.service');
+
+            (new RegisterTphpServicesPass())->process($container);
+
+            $userRepoIface = $ns . '\\Service\\UserRepoInterface';
+            $userRepoClass = $ns . '\\Service\\UserRepo';
+
+            expect($container->hasAlias($userRepoIface))->toBeTrue()
+                ->and((string) $container->getAlias($userRepoIface))->toBe($userRepoClass)
+                ->and($container->getAlias($userRepoIface)->isPublic())->toBeFalse()
+                ->and($container->hasAlias($ns . '\\Service\\NotifierInterface'))->toBeFalse()
+                ->and($container->hasAlias($ns . '\\Service\\FrameworkMarker'))->toBeFalse()
+                ->and($container->hasAlias(Stringable::class))->toBeFalse()
+                ->and((string) $container->getAlias($ns . '\\Service\\PreAliasedInterface'))->toBe('custom.service')
+            ;
+        } finally {
+            symTestRemoveDir($tmpDir);
+        }
+    });
+
+    test('honors trailing glob excludes (/** and /*), inherits typephp.php lang.exclude, and skips KernelInterface subclasses', function () {
+        $tmpDir = symTestCreateDir('tphp-sym-excludes');
+        $ns = 'SymExcl_' . bin2hex(random_bytes(3));
+
+        try {
+            mkdir($tmpDir . '/src/Controller', 0777, true);
+            mkdir($tmpDir . '/src/Dto', 0777, true);
+            mkdir($tmpDir . '/src/ValueObject', 0777, true);
+            mkdir($tmpDir . '/src/Generated', 0777, true);
+
+            file_put_contents($tmpDir . '/typephp.php', <<<'PHP'
+<?php
+
+return [
+    'lang' => [
+        'paths' => ['src/**'],
+        'exclude' => ['vendor/**', 'src/Generated/**'],
+    ],
+];
+PHP);
+
+            file_put_contents($tmpDir . '/src/Controller/ApiController.tphp', "<?php\nnamespace {$ns}\\Controller;\nclass ApiController {}\n");
+            file_put_contents($tmpDir . '/src/Dto/OrderDto.tphp', "<?php\nnamespace {$ns}\\Dto;\nclass OrderDto {}\n");
+            file_put_contents($tmpDir . '/src/ValueObject/Money.tphp', "<?php\nnamespace {$ns}\\ValueObject;\nclass Money {}\n");
+            file_put_contents($tmpDir . '/src/Generated/AutoStub.tphp', "<?php\nnamespace {$ns}\\Generated;\nclass AutoStub {}\n");
+            file_put_contents($tmpDir . '/src/CustomKernel.tphp', <<<TPHP
+<?php
+
+namespace {$ns};
+
+use Symfony\Component\Config\Loader\LoaderInterface;
+use Symfony\Component\HttpKernel\Kernel;
+
+class CustomKernel extends Kernel
+{
+    public function registerBundles(): iterable { return []; }
+    public function registerContainerConfiguration(LoaderInterface \$loader): void {}
+}
+TPHP);
+
+            Lang::addPsr4($ns . '\\', $tmpDir . '/src');
+            Lang::boot();
+
+            $container = new ContainerBuilder();
+            $container->setParameter('kernel.project_dir', $tmpDir);
+            $container->setParameter('.typephp.paths', []);
+            $container->setParameter('.typephp.exclude', [
+                '%kernel.project_dir%/src/Dto/**',
+                '%kernel.project_dir%/src/ValueObject/*',
+            ]);
+            $container->setParameter('.typephp.dist_dir', null);
+
+            (new RegisterTphpServicesPass())->process($container);
+
+            expect($container->hasDefinition($ns . '\\Controller\\ApiController'))->toBeTrue()
+                ->and($container->hasDefinition($ns . '\\Dto\\OrderDto'))->toBeFalse()
+                ->and($container->hasDefinition($ns . '\\ValueObject\\Money'))->toBeFalse()
+                ->and($container->hasDefinition($ns . '\\Generated\\AutoStub'))->toBeFalse()
+                ->and($container->hasDefinition($ns . '\\CustomKernel'))->toBeFalse()
+            ;
+        } finally {
+            symTestRemoveDir($tmpDir);
+        }
+    });
 });

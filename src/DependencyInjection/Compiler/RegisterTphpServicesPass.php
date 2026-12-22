@@ -13,6 +13,7 @@ use Symfony\Component\Config\Resource\FileResource;
 use Symfony\Component\DependencyInjection\Attribute\Exclude;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\HttpKernel\KernelInterface;
 use Throwable;
 use TypePHP\Symfony\Internal\SymbolScanner;
 
@@ -37,10 +38,13 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
 
         $typephpConfig = self::readTypePhpConfig($projectDir, $container);
         $scanDirs = self::resolveScanDirectories($container, $projectDir, $typephpConfig);
-        $excludes = self::resolveExcludes($container, $projectDir);
+        $excludes = self::resolveExcludes($container, $projectDir, $typephpConfig);
         $distDir = self::resolveDistDir($container, $projectDir, $typephpConfig);
 
         $jitActive = self::isTphpJitActive();
+
+        /** @var list<class-string> $registeredClasses */
+        $registeredClasses = [];
 
         if ($jitActive) {
             foreach ($scanDirs as $dir) {
@@ -49,8 +53,10 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                 }
 
                 $container->addResource(new DirectoryResource($dir, '/\.tphp$/'));
-                $this->registerFromDirectory($container, $dir, 'tphp', $excludes, $distDir);
+                $this->registerFromDirectory($container, $dir, 'tphp', $excludes, $distDir, $registeredClasses);
             }
+
+            $this->registerSinglyImplementedInterfaces($container, $registeredClasses);
 
             return;
         }
@@ -69,12 +75,15 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
             }
 
             $container->addResource(new DirectoryResource($mappedDist, '/\.php$/'));
-            $this->registerFromDirectory($container, $mappedDist, 'php', $allExcludes, $distDir);
+            $this->registerFromDirectory($container, $mappedDist, 'php', $allExcludes, $distDir, $registeredClasses);
         }
+
+        $this->registerSinglyImplementedInterfaces($container, $registeredClasses);
     }
 
     /**
      * @param list<string> $excludes
+     * @param list<class-string> $registeredClasses
      */
     private function registerFromDirectory(
         ContainerBuilder $container,
@@ -82,6 +91,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
         string $extension,
         array $excludes,
         ?string $distDir,
+        array &$registeredClasses,
     ): void {
         $iterator = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
@@ -125,6 +135,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                     || $ref->isTrait()
                     || $ref->isEnum()
                     || $ref->implementsInterface(Throwable::class)
+                    || $ref->implementsInterface(KernelInterface::class)
                     || $ref->getAttributes(Exclude::class) !== []
                 ) {
                     continue;
@@ -134,6 +145,83 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                     ->setAutowired(true)
                     ->setAutoconfigured(true)
                 ;
+
+                /** @var class-string $fqcn */
+                $registeredClasses[] = $fqcn;
+            }
+        }
+    }
+
+    /**
+     * Registers private aliases for userland interfaces implemented by exactly one concrete service
+     * in the container (matching Symfony's FileLoader::registerClasses() behavior).
+     *
+     * @param list<class-string> $registeredClasses
+     */
+    private function registerSinglyImplementedInterfaces(ContainerBuilder $container, array $registeredClasses): void
+    {
+        if ($registeredClasses === []) {
+            return;
+        }
+
+        $autoconfigured = $container->getAutoconfiguredInstanceof();
+
+        /** @var array<string, true> $candidateInterfaces */
+        $candidateInterfaces = [];
+        foreach ($registeredClasses as $class) {
+            $ref = $container->getReflectionClass($class, throw: false);
+            if ($ref === null) {
+                continue;
+            }
+
+            foreach ($ref->getInterfaceNames() as $iface) {
+                if (
+                    isset($autoconfigured[$iface])
+                    || $container->hasDefinition($iface)
+                    || $container->hasAlias($iface)
+                ) {
+                    continue;
+                }
+
+                $ifaceRef = $container->getReflectionClass($iface, throw: false);
+                if ($ifaceRef === null || $ifaceRef->isInternal()) {
+                    continue;
+                }
+
+                $candidateInterfaces[$iface] = true;
+            }
+        }
+
+        if ($candidateInterfaces === []) {
+            return;
+        }
+
+        /** @var array<string, list<string>> $implementors */
+        $implementors = [];
+        foreach ($container->getDefinitions() as $serviceId => $definition) {
+            if ($definition->isAbstract() || $definition->isSynthetic()) {
+                continue;
+            }
+            $class = $definition->getClass();
+            if ($class === null || ! class_exists($class, false)) {
+                continue;
+            }
+
+            $ref = $container->getReflectionClass($class, throw: false);
+            if ($ref === null || $ref->isAbstract()) {
+                continue;
+            }
+
+            foreach ($ref->getInterfaceNames() as $iface) {
+                if (isset($candidateInterfaces[$iface])) {
+                    $implementors[$iface][] = $serviceId;
+                }
+            }
+        }
+
+        foreach ($implementors as $iface => $serviceIds) {
+            if (\count($serviceIds) === 1) {
+                $container->setAlias($iface, $serviceIds[0])->setPublic(false);
             }
         }
     }
@@ -216,9 +304,11 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
     }
 
     /**
+     * @param array<mixed, mixed> $typephpConfig
+     *
      * @return list<string>
      */
-    private static function resolveExcludes(ContainerBuilder $container, string $projectDir): array
+    private static function resolveExcludes(ContainerBuilder $container, string $projectDir, array $typephpConfig = []): array
     {
         $bag = $container->getParameterBag();
         $rawExcludes = $container->hasParameter('.typephp.exclude')
@@ -230,12 +320,57 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
         if (\is_array($rawExcludes)) {
             foreach ($rawExcludes as $entry) {
                 if (\is_string($entry) && trim($entry) !== '') {
-                    $excludes[] = self::resolveProjectPath($entry, $projectDir);
+                    $normalized = self::normalizeExcludeEntry($entry, $projectDir);
+                    if ($normalized !== null) {
+                        $excludes[] = $normalized;
+                    }
                 }
             }
         }
 
+        $langSection = \is_array($typephpConfig['lang'] ?? null) ? $typephpConfig['lang'] : [];
+        $configExcludes = [
+            ...(\is_array($typephpConfig['exclude'] ?? null) ? $typephpConfig['exclude'] : []),
+            ...(\is_array($langSection['exclude'] ?? null) ? $langSection['exclude'] : []),
+        ];
+
+        foreach ($configExcludes as $entry) {
+            if (! \is_string($entry) || trim($entry) === '') {
+                continue;
+            }
+            if (self::isGenericVendorExclude($entry)) {
+                continue;
+            }
+            $normalized = self::normalizeExcludeEntry($entry, $projectDir);
+            if ($normalized !== null) {
+                $excludes[] = $normalized;
+            }
+        }
+
         return array_values(array_unique($excludes));
+    }
+
+    private static function isGenericVendorExclude(string $pattern): bool
+    {
+        $norm = trim(str_replace('\\', '/', $pattern));
+
+        return $norm === 'vendor' || $norm === 'vendor/' || $norm === 'vendor/**' || $norm === 'vendor/*';
+    }
+
+    private static function normalizeExcludeEntry(string $entry, string $projectDir): ?string
+    {
+        $trimmed = trim(str_replace('\\', '/', $entry));
+        while (str_ends_with($trimmed, '/**') || str_ends_with($trimmed, '/*')) {
+            $trimmed = str_ends_with($trimmed, '/**')
+                ? substr($trimmed, 0, -3)
+                : substr($trimmed, 0, -2);
+        }
+
+        if (str_contains($trimmed, '*')) {
+            return null;
+        }
+
+        return self::resolveProjectPath($trimmed, $projectDir);
     }
 
     /**
@@ -288,12 +423,15 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
 
     private static function mapDirToDist(string $path, string $projectDir, string $distDir): ?string
     {
-        $prefix = $projectDir . '/';
-        if (! str_starts_with($path, $prefix)) {
+        $isWin = \DIRECTORY_SEPARATOR === '\\';
+        $cmpPath = $isWin ? strtolower($path) : $path;
+        $cmpPrefix = ($isWin ? strtolower($projectDir) : $projectDir) . '/';
+
+        if (! str_starts_with($cmpPath, $cmpPrefix)) {
             return null;
         }
 
-        $rel = substr($path, \strlen($prefix));
+        $rel = substr($path, \strlen($projectDir) + 1);
 
         return $distDir . '/' . $rel;
     }
