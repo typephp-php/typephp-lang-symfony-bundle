@@ -52,6 +52,7 @@ describe('TypePhpBundle', function () {
     test('loadExtension() populates dot-prefixed build parameters and build() registers both compiler passes', function () {
         $bundle = new TypePhpBundle();
         $container = new ContainerBuilder();
+        $container->setParameter('kernel.environment', 'test');
         $extension = $bundle->getContainerExtension();
         expect($extension)->not()->toBeNull();
 
