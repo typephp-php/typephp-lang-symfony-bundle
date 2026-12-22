@@ -53,6 +53,7 @@ describe('TypePhpBundle', function () {
         $bundle = new TypePhpBundle();
         $container = new ContainerBuilder();
         $container->setParameter('kernel.environment', 'test');
+        $container->setParameter('kernel.build_dir', sys_get_temp_dir());
         $extension = $bundle->getContainerExtension();
         expect($extension)->not()->toBeNull();
 
