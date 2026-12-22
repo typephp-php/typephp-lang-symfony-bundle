@@ -35,5 +35,12 @@
         "allow-plugins": {
             "pestphp/pest-plugin": true
         }
+    },
+    "scripts": {
+        "qa": [
+            "./vendor/bin/pint --parallel",
+            "./vendor/bin/phpstan analyze",
+            "./vendor/bin/pest --compact"
+        ]
     }
 }
