@@ -317,4 +317,89 @@ TPHP);
             symTestRemoveDir($tmpDir);
         }
     });
+
+    test('applies configured bind defaults (params, @service refs, and @@ literals) through full Symfony container compilation without failing on unused bindings', function () {
+        $tmpDir = symTestCreateDir('tphp-sym-bind');
+        $ns = 'SymBind_' . bin2hex(random_bytes(3));
+
+        try {
+            mkdir($tmpDir . '/src/Controller', 0777, true);
+
+            file_put_contents($tmpDir . '/src/Controller/BoundController.tphp', <<<TPHP
+<?php
+
+namespace {$ns}\Controller;
+
+use stdClass;
+
+class BoundController
+{
+    public function __construct(
+        public non-empty-string \$projectDir,
+        public stdClass \$helper,
+        public non-empty-string \$handle,
+    ) {}
+}
+TPHP);
+
+            file_put_contents($tmpDir . '/src/Controller/NoArgsController.tphp', <<<TPHP
+<?php
+
+namespace {$ns}\Controller;
+
+class NoArgsController
+{
+    public function __construct() {}
+}
+TPHP);
+
+            Lang::addPsr4($ns . '\\', $tmpDir . '/src');
+            Lang::boot();
+
+            $container = new ContainerBuilder();
+            $container->setParameter('kernel.project_dir', $tmpDir);
+            $container->setParameter('.typephp.paths', [$tmpDir . '/src']);
+            $container->setParameter('.typephp.exclude', []);
+            $container->setParameter('.typephp.dist_dir', null);
+            $container->setParameter('.typephp.bind', [
+                'string $projectDir' => '%kernel.project_dir%',
+                '$helper' => '@app.helper',
+                'string $handle' => '@@typephp',
+            ]);
+
+            $container->register('app.helper', stdClass::class)->setPublic(true);
+            $container->addCompilerPass(new RegisterTphpServicesPass(), Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, 200);
+
+            $boundFqcn = $ns . '\\Controller\\BoundController';
+            $noArgsFqcn = $ns . '\\Controller\\NoArgsController';
+
+            $container->addCompilerPass(new class ($boundFqcn, $noArgsFqcn) implements Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface {
+                public function __construct(
+                    private readonly string $a,
+                    private readonly string $b,
+                ) {
+                }
+
+                public function process(ContainerBuilder $container): void
+                {
+                    $container->getDefinition($this->a)->setPublic(true);
+                    $container->getDefinition($this->b)->setPublic(true);
+                }
+            }, Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, 150);
+
+            $container->compile();
+
+            $bound = $container->get($boundFqcn);
+            $helper = $container->get('app.helper');
+
+            expect($bound)->toBeInstanceOf($boundFqcn)
+                ->and($bound->projectDir)->toBe($tmpDir)
+                ->and($bound->helper)->toBe($helper)
+                ->and($bound->handle)->toBe('@typephp')
+                ->and($container->get($noArgsFqcn))->toBeInstanceOf($noArgsFqcn)
+            ;
+        } finally {
+            symTestRemoveDir($tmpDir);
+        }
+    });
 });

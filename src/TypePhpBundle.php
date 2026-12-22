@@ -48,6 +48,12 @@ final class TypePhpBundle extends AbstractBundle
                     ->info('Enable automatic .tphp entity discovery for Doctrine ORM AttributeDriver when doctrine/orm is installed.')
                     ->defaultTrue()
                 ->end()
+                ->arrayNode('bind')
+                    ->info('Default argument bindings applied to auto-registered .tphp services (e.g. "string $projectDir" => "%kernel.project_dir%", "$logger" => "@logger").')
+                    ->useAttributeAsKey('name')
+                    ->variablePrototype()->end()
+                    ->defaultValue([])
+                ->end()
             ->end()
         ;
     }
@@ -60,10 +66,12 @@ final class TypePhpBundle extends AbstractBundle
         $paths = \is_array($config['paths'] ?? null) ? $config['paths'] : [];
         $exclude = \is_array($config['exclude'] ?? null) ? $config['exclude'] : [];
         $distDir = \is_string($config['dist_dir'] ?? null) ? $config['dist_dir'] : null;
+        $bind = \is_array($config['bind'] ?? null) ? $config['bind'] : [];
 
         $builder->setParameter('.typephp.paths', $paths);
         $builder->setParameter('.typephp.exclude', $exclude);
         $builder->setParameter('.typephp.dist_dir', $distDir);
+        $builder->setParameter('.typephp.bind', $bind);
         $builder->setParameter('.typephp.doctrine_entities', (bool) ($config['doctrine_entities'] ?? true));
     }
 

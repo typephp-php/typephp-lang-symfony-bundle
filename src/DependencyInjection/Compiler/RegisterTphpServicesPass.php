@@ -10,9 +10,11 @@ use RecursiveIteratorIterator;
 use SplFileInfo;
 use Symfony\Component\Config\Resource\DirectoryResource;
 use Symfony\Component\Config\Resource\FileResource;
+use Symfony\Component\DependencyInjection\Argument\BoundArgument;
 use Symfony\Component\DependencyInjection\Attribute\Exclude;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\HttpKernel\KernelInterface;
 use Throwable;
 use TypePHP\Symfony\Internal\SymbolScanner;
@@ -40,6 +42,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
         $scanDirs = self::resolveScanDirectories($container, $projectDir, $typephpConfig);
         $excludes = self::resolveExcludes($container, $projectDir, $typephpConfig);
         $distDir = self::resolveDistDir($container, $projectDir, $typephpConfig);
+        $bindings = self::resolveBindings($container);
 
         $jitActive = self::isTphpJitActive();
 
@@ -53,7 +56,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                 }
 
                 $container->addResource(new DirectoryResource($dir, '/\.tphp$/'));
-                $this->registerFromDirectory($container, $dir, 'tphp', $excludes, $distDir, $registeredClasses);
+                $this->registerFromDirectory($container, $dir, 'tphp', $excludes, $distDir, $registeredClasses, $bindings);
             }
 
             $this->registerSinglyImplementedInterfaces($container, $registeredClasses);
@@ -75,7 +78,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
             }
 
             $container->addResource(new DirectoryResource($mappedDist, '/\.php$/'));
-            $this->registerFromDirectory($container, $mappedDist, 'php', $allExcludes, $distDir, $registeredClasses);
+            $this->registerFromDirectory($container, $mappedDist, 'php', $allExcludes, $distDir, $registeredClasses, $bindings);
         }
 
         $this->registerSinglyImplementedInterfaces($container, $registeredClasses);
@@ -84,6 +87,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
     /**
      * @param list<string> $excludes
      * @param list<class-string> $registeredClasses
+     * @param array<string, BoundArgument> $bindings
      */
     private function registerFromDirectory(
         ContainerBuilder $container,
@@ -92,6 +96,7 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
         array $excludes,
         ?string $distDir,
         array &$registeredClasses,
+        array $bindings = [],
     ): void {
         $iterator = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
@@ -141,10 +146,14 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                     continue;
                 }
 
-                $container->register($fqcn, $fqcn)
+                $definition = $container->register($fqcn, $fqcn)
                     ->setAutowired(true)
                     ->setAutoconfigured(true)
                 ;
+
+                if ($bindings !== []) {
+                    $definition->setBindings($bindings);
+                }
 
                 /** @var class-string $fqcn */
                 $registeredClasses[] = $fqcn;
@@ -224,6 +233,42 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                 $container->setAlias($iface, $serviceIds[0])->setPublic(false);
             }
         }
+    }
+
+    /**
+     * @return array<string, BoundArgument>
+     */
+    private static function resolveBindings(ContainerBuilder $container): array
+    {
+        if (! $container->hasParameter('.typephp.bind')) {
+            return [];
+        }
+
+        $rawBindings = $container->getParameter('.typephp.bind');
+        if (! \is_array($rawBindings) || $rawBindings === []) {
+            return [];
+        }
+
+        /** @var array<string, BoundArgument> $bindings */
+        $bindings = [];
+
+        foreach ($rawBindings as $key => $value) {
+            if (! \is_string($key) || trim($key) === '') {
+                continue;
+            }
+
+            if (\is_string($value)) {
+                if (str_starts_with($value, '@@')) {
+                    $value = substr($value, 1);
+                } elseif (str_starts_with($value, '@') && \strlen($value) > 1) {
+                    $value = new Reference(substr($value, 1));
+                }
+            }
+
+            $bindings[trim($key)] = new BoundArgument($value, false, BoundArgument::DEFAULTS_BINDING);
+        }
+
+        return $bindings;
     }
 
     private static function isTphpJitActive(): bool

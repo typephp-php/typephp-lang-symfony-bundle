@@ -29,6 +29,7 @@ describe('TypePhpBundle', function () {
             ],
             'dist_dir' => null,
             'doctrine_entities' => true,
+            'bind' => [],
         ]);
 
         $custom = $processor->processConfiguration($configTree, [[
@@ -36,6 +37,7 @@ describe('TypePhpBundle', function () {
             'exclude' => ['%kernel.project_dir%/app/Models'],
             'dist_dir' => '%kernel.project_dir%/build',
             'doctrine_entities' => false,
+            'bind' => ['string $projectDir' => '%kernel.project_dir%'],
         ]]);
 
         expect($custom)->toBe([
@@ -43,6 +45,7 @@ describe('TypePhpBundle', function () {
             'exclude' => ['%kernel.project_dir%/app/Models'],
             'dist_dir' => '%kernel.project_dir%/build',
             'doctrine_entities' => false,
+            'bind' => ['string $projectDir' => '%kernel.project_dir%'],
         ]);
     });
 
@@ -57,11 +60,13 @@ describe('TypePhpBundle', function () {
             'exclude' => ['%kernel.project_dir%/src/Entity'],
             'dist_dir' => '%kernel.project_dir%/dist',
             'doctrine_entities' => false,
+            'bind' => ['string $projectDir' => '%kernel.project_dir%'],
         ]], $container);
 
         expect($container->getParameter('.typephp.paths'))->toBe(['%kernel.project_dir%/src'])
             ->and($container->getParameter('.typephp.exclude'))->toBe(['%kernel.project_dir%/src/Entity'])
             ->and($container->getParameter('.typephp.dist_dir'))->toBe('%kernel.project_dir%/dist')
+            ->and($container->getParameter('.typephp.bind'))->toBe(['string $projectDir' => '%kernel.project_dir%'])
             ->and($container->getParameter('.typephp.doctrine_entities'))->toBeFalse()
         ;
 
