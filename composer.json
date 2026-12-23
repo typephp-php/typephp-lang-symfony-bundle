@@ -15,7 +15,7 @@
         "pestphp/pest": "^4.0|^5.0",
         "phpstan/phpstan": "^2.0",
         "symfony/routing": "^7.4|^8.0",
-        "typephp/lang": "dev-main"
+        "typephp/lang": "*"
     },
     "suggest": {
         "typephp/lang": "Required in dev for .tphp JIT transpilation, AOT builds, formatting, and LSP support",
