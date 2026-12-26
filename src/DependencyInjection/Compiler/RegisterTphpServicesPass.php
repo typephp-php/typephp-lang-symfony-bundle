@@ -7,13 +7,21 @@ namespace TypePHP\Symfony\DependencyInjection\Compiler;
 use FilesystemIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use ReflectionAttribute;
+use ReflectionClass;
 use SplFileInfo;
 use Symfony\Component\Config\Resource\DirectoryResource;
 use Symfony\Component\Config\Resource\FileResource;
+use Symfony\Component\DependencyInjection\Alias;
 use Symfony\Component\DependencyInjection\Argument\BoundArgument;
+use Symfony\Component\DependencyInjection\Attribute\AsAlias;
 use Symfony\Component\DependencyInjection\Attribute\Exclude;
+use Symfony\Component\DependencyInjection\Attribute\Target;
+use Symfony\Component\DependencyInjection\Attribute\When;
+use Symfony\Component\DependencyInjection\Attribute\WhenNot;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Exception\LogicException;
 use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\HttpKernel\KernelInterface;
 use Throwable;
@@ -22,7 +30,8 @@ use TypePHP\Symfony\Internal\SymbolScanner;
 /**
  * Registers concrete `.tphp` classes (dev JIT) or compiled `dist/` `.php` classes (prod AOT)
  * as autowired + autoconfigured Symfony services so `routing.controllers`, `#[Route]`,
- * `#[AsCommand]`, and `#[AsEventListener]` work without manual `Kernel.php` or `services.yaml` entries.
+ * `#[AsCommand]`, `#[AsEventListener]`, `#[Lazy]`, `#[Autoconfigure]`, `#[When]`, `#[WhenNot]`,
+ * and `#[AsAlias]` work without manual `Kernel.php` or `services.yaml` entries.
  */
 final class RegisterTphpServicesPass implements CompilerPassInterface
 {
@@ -43,11 +52,16 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
         $excludes = self::resolveExcludes($container, $projectDir, $typephpConfig);
         $distDir = self::resolveDistDir($container, $projectDir, $typephpConfig);
         $bindings = self::resolveBindings($container);
+        $env = self::resolveEnvironment($container);
 
         $jitActive = self::isTphpJitActive();
 
         /** @var list<class-string> $registeredClasses */
         $registeredClasses = [];
+        /** @var array<string, Alias> $asAliases */
+        $asAliases = [];
+        /** @var array<string, string> $aliasedTargets */
+        $aliasedTargets = [];
 
         if ($jitActive) {
             foreach ($scanDirs as $dir) {
@@ -56,9 +70,21 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                 }
 
                 $container->addResource(new DirectoryResource($dir, '/\.tphp$/'));
-                $this->registerFromDirectory($container, $dir, 'tphp', $excludes, $distDir, $registeredClasses, $bindings);
+                $this->registerFromDirectory(
+                    $container,
+                    $dir,
+                    'tphp',
+                    $excludes,
+                    $distDir,
+                    $registeredClasses,
+                    $bindings,
+                    $env,
+                    $asAliases,
+                    $aliasedTargets,
+                );
             }
 
+            self::applyAsAliases($container, $asAliases);
             $this->registerSinglyImplementedInterfaces($container, $registeredClasses);
 
             return;
@@ -78,9 +104,21 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
             }
 
             $container->addResource(new DirectoryResource($mappedDist, '/\.php$/'));
-            $this->registerFromDirectory($container, $mappedDist, 'php', $allExcludes, $distDir, $registeredClasses, $bindings);
+            $this->registerFromDirectory(
+                $container,
+                $mappedDist,
+                'php',
+                $allExcludes,
+                $distDir,
+                $registeredClasses,
+                $bindings,
+                $env,
+                $asAliases,
+                $aliasedTargets,
+            );
         }
 
+        self::applyAsAliases($container, $asAliases);
         $this->registerSinglyImplementedInterfaces($container, $registeredClasses);
     }
 
@@ -88,6 +126,8 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
      * @param list<string> $excludes
      * @param list<class-string> $registeredClasses
      * @param array<string, BoundArgument> $bindings
+     * @param array<string, Alias> $asAliases
+     * @param array<string, string> $aliasedTargets
      */
     private function registerFromDirectory(
         ContainerBuilder $container,
@@ -96,7 +136,10 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
         array $excludes,
         ?string $distDir,
         array &$registeredClasses,
-        array $bindings = [],
+        array $bindings,
+        ?string $env,
+        array &$asAliases,
+        array &$aliasedTargets,
     ): void {
         $iterator = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
@@ -135,14 +178,30 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                 $ref = $container->getReflectionClass($fqcn, throw: false);
                 if (
                     $ref === null
-                    || $ref->isAbstract()
-                    || $ref->isInterface()
                     || $ref->isTrait()
                     || $ref->isEnum()
                     || $ref->implementsInterface(Throwable::class)
                     || $ref->implementsInterface(KernelInterface::class)
                     || $ref->getAttributes(Exclude::class) !== []
                 ) {
+                    continue;
+                }
+
+                if ($env !== null && self::isExcludedByEnvironment($ref, $fqcn, $env)) {
+                    continue;
+                }
+
+                if ($ref->isAbstract() || $ref->isInterface()) {
+                    $abstractId = '.abstract.' . $fqcn;
+                    if (! $container->hasDefinition($abstractId)) {
+                        $container->register($abstractId, $fqcn)
+                            ->setAbstract(true)
+                            ->setAutowired(true)
+                            ->setAutoconfigured(true)
+                            ->addTag('container.excluded', ['source' => 'because the class is abstract'])
+                        ;
+                    }
+
                     continue;
                 }
 
@@ -157,7 +216,132 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
 
                 /** @var class-string $fqcn */
                 $registeredClasses[] = $fqcn;
+
+                self::collectAsAliases($container, $ref, $fqcn, $env, $asAliases, $aliasedTargets);
             }
+        }
+    }
+
+    /**
+     * Evaluates repeatable `#[When]` / `#[WhenNot]` class attributes against the active
+     * Symfony environment (matching `FileLoader::registerClasses()`).
+     *
+     * @param ReflectionClass<object> $ref
+     */
+    private static function isExcludedByEnvironment(ReflectionClass $ref, string $fqcn, string $env): bool
+    {
+        $whenAttributes = $ref->getAttributes(When::class, ReflectionAttribute::IS_INSTANCEOF);
+        $whenNotAttributes = $ref->getAttributes(WhenNot::class, ReflectionAttribute::IS_INSTANCEOF);
+
+        if ($whenAttributes !== [] && $whenNotAttributes !== []) {
+            throw new LogicException(\sprintf('The "%s" class cannot have both #[When] and #[WhenNot] attributes.', $fqcn));
+        }
+
+        if ($whenAttributes !== []) {
+            foreach ($whenAttributes as $attr) {
+                if ($attr->newInstance()->env === $env) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        foreach ($whenNotAttributes as $attr) {
+            if ($attr->newInstance()->env === $env) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Processes repeatable `#[AsAlias]` attributes on concrete services (matching
+     * `FileLoader::registerClasses()`, including single-interface inference, `when`,
+     * and Symfony 8.1+ `target` named aliases).
+     *
+     * @param ReflectionClass<object> $ref
+     * @param array<string, Alias> $asAliases
+     * @param array<string, string> $aliasedTargets
+     */
+    private static function collectAsAliases(
+        ContainerBuilder $container,
+        ReflectionClass $ref,
+        string $fqcn,
+        ?string $env,
+        array &$asAliases,
+        array &$aliasedTargets,
+    ): void {
+        $attributes = $ref->getAttributes(AsAlias::class, ReflectionAttribute::IS_INSTANCEOF);
+        if ($attributes === []) {
+            return;
+        }
+
+        $interfaces = $ref->getInterfaceNames();
+        $defaultAlias = \count($interfaces) === 1 ? $interfaces[0] : null;
+
+        foreach ($attributes as $attr) {
+            $attribute = $attr->newInstance();
+            $alias = $attribute->id ?? $defaultAlias;
+            $public = $attribute->public;
+
+            if ($alias === null) {
+                throw new LogicException(\sprintf(
+                    'Alias cannot be automatically determined for class "%s". If you have used the #[AsAlias] attribute with a class implementing multiple interfaces, add the interface you want to alias to the first parameter of #[AsAlias].',
+                    $fqcn,
+                ));
+            }
+
+            if ($attribute->when !== [] && ! \in_array($env, $attribute->when, true)) {
+                continue;
+            }
+
+            $attrVars = get_object_vars($attribute);
+            $target = isset($attrVars['target']) && \is_string($attrVars['target']) && $attrVars['target'] !== ''
+                ? $attrVars['target']
+                : null;
+
+            if ($target === null) {
+                if (isset($asAliases[$alias])) {
+                    throw new LogicException(\sprintf(
+                        'The "%s" alias has already been defined with the #[AsAlias] attribute in "%s".',
+                        $alias,
+                        (string) $asAliases[$alias],
+                    ));
+                }
+
+                $asAliases[$alias] = new Alias($fqcn, $public);
+
+                continue;
+            }
+
+            if ($public) {
+                throw new LogicException(\sprintf('#[AsAlias] attributes with a target cannot be public in "%s".', $fqcn));
+            }
+
+            $parsedName = (new Target($target))->getParsedName();
+            $targetKey = $alias . ' $' . $parsedName;
+            if (isset($aliasedTargets[$targetKey])) {
+                throw new LogicException(\sprintf(
+                    'The "%s" alias has already been defined with the #[AsAlias] attribute in "%s".',
+                    $targetKey,
+                    $aliasedTargets[$targetKey],
+                ));
+            }
+
+            $container->registerAliasForArgument($fqcn, $alias, $target);
+            $aliasedTargets[$targetKey] = $fqcn;
+        }
+    }
+
+    /**
+     * @param array<string, Alias> $asAliases
+     */
+    private static function applyAsAliases(ContainerBuilder $container, array $asAliases): void
+    {
+        foreach ($asAliases as $alias => $aliasDefinition) {
+            $container->setAlias($alias, $aliasDefinition);
         }
     }
 
@@ -233,6 +417,17 @@ final class RegisterTphpServicesPass implements CompilerPassInterface
                 $container->setAlias($iface, $serviceIds[0])->setPublic(false);
             }
         }
+    }
+
+    private static function resolveEnvironment(ContainerBuilder $container): ?string
+    {
+        if (! $container->hasParameter('kernel.environment')) {
+            return null;
+        }
+
+        $rawEnv = $container->getParameter('kernel.environment');
+
+        return (\is_string($rawEnv) && $rawEnv !== '') ? $rawEnv : null;
     }
 
     /**
